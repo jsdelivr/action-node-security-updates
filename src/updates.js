@@ -14,6 +14,71 @@ async function fetchJson (url) {
 	return response.json();
 }
 
+function getFixedVersions (versions) {
+	let candidates = [];
+	let blocked = [];
+
+	for (let range of versions) {
+		let upper = range.lessThan ?? range.lessThanOrEqual;
+
+		if (!upper) {
+			if (range.status !== 'unaffected' && semver.valid(range.version)) {
+				blocked.push(range.version);
+			}
+
+			continue;
+		}
+
+		let start = range.version && semver.validRange(range.version) && semver.minVersion(range.version);
+		let end = semver.valid(range.lessThan);
+		let limit = semver.validRange(end ? `<${end}` : `<=${upper}`);
+
+		if (!start || !limit || range.changes?.some(change => !semver.valid(change.at))) {
+			// Use any readable bounds to exclude possible overlaps, without inferring a fix.
+			if (range.status !== 'unaffected' || range.changes?.length) {
+				blocked.push(`>=${start || '0.0.0'} ${limit || '*'}`);
+			}
+
+			continue;
+		}
+
+		if (!semver.satisfies(start, limit, { includePrerelease: true })) {
+			continue;
+		}
+
+		// A concrete exclusive bound returns to the product's default unaffected status.
+		let status = range.status;
+		let changes = (range.changes ?? []).filter(change => semver.gte(change.at, start)
+			&& semver.satisfies(change.at, limit, { includePrerelease: true }))
+			.sort((a, b) => semver.compare(a.at, b.at));
+
+		if (end) {
+			changes.push({ at: end, status: 'unaffected' });
+		}
+
+		for (let change of changes) {
+			let at = semver.valid(change.at);
+
+			if (status !== 'unaffected') {
+				blocked.push(`>=${start} <${at}`);
+			}
+
+			if (range.versionType === 'semver' && status === 'affected' && change.status === 'unaffected' && semver.gt(at, start)) {
+				candidates.push(at);
+			}
+
+			start = at;
+			status = change.status;
+		}
+
+		if (status !== 'unaffected') {
+			blocked.push(`>=${start} ${limit}`);
+		}
+	}
+
+	return candidates.filter(version => !semver.prerelease(version) && !blocked.some(range => semver.satisfies(version, range)));
+}
+
 async function loadCveFixes () {
 	let fixes = new Set();
 
@@ -42,15 +107,8 @@ async function loadCveFixes () {
 					continue;
 				}
 
-				for (let range of item.versions ?? []) {
-					// Inclusive bounds and wildcards do not identify a fixed release.
-					let fix = semver.valid(range.lessThan);
-					let start = range.version && semver.validRange(range.version) && semver.minVersion(range.version);
-
-					if (range.status === 'affected' && range.versionType === 'semver' && fix && !semver.prerelease(fix)
-						&& start && semver.lt(start, fix)) {
-						fixes.add(fix);
-					}
+				for (let fix of getFixedVersions(item.versions ?? [])) {
+					fixes.add(fix);
 				}
 			}
 		}

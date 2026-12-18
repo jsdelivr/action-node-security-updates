@@ -157,9 +157,10 @@ either has `security: true` or is explicitly identified as a fix by a published
 Node.js CVE. Severity does not affect selection.
 
 The action reads [CVE records from CIRCL](https://cve.circl.lu/api/vulnerability/search/nodejs/node)
-and uses the exclusive upper bound (`lessThan`) of affected semver ranges where
-other versions default to unaffected. It skips wildcards and inclusive bounds
-because they do not identify a specific fixed release.
+and looks for transitions from affected to unaffected in semver ranges where
+other versions default to unaffected. A fix can be an explicit status change
+within a range or an exclusive upper bound (`lessThan`). The action skips
+versions that another entry for the same product still marks affected or unknown.
 PRs list the previous and updated Node.js versions.
 
 Every run refreshes both sources. Invalid index data and network errors fail

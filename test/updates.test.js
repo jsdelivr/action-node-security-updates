@@ -118,11 +118,11 @@ test('combines published security releases with CVE fixes across CIRCL pages and
 		versions: [
 			{ ...range, version: '26.0', lessThan: '26.15.3' },
 			{ ...range, version: '26.15.2', lessThan: '26.15.2' },
-			{ ...range, lessThan: '26.*' },
+			{ ...range, version: '25.0.0', lessThan: '25.*' },
 			{ ...range, lessThanOrEqual: '26.15.2' },
 			{ ...range, status: 'unaffected', lessThan: '26.15.4' },
-			{ ...range, versionType: 'custom', lessThan: '26.15.5' },
-			{ ...range, lessThan: '26.16.0-rc.1' },
+			{ ...range, version: '26.15.4', versionType: 'custom', lessThan: '26.15.5' },
+			{ ...range, version: '26.16.0-rc.0', lessThan: '26.16.0-rc.1' },
 		],
 	}]);
 	let item = { ...affected, versions: [{ ...range, lessThan: '26.15.2' }] };
@@ -150,6 +150,68 @@ test('combines published security releases with CVE fixes across CIRCL pages and
 	assert.equal(result.range, '^22.24.0 || ^24.24.0 || ^26.15.1');
 	assert.equal((await findUpdates('^24.0.0', sources)).range, '^24.3.1');
 });
+
+for (let [ name, versions, expected ] of [
+	[ 'uses the transition instead of an already unaffected upper bound', [{
+		version: '26.0.0',
+		lessThan: '26.16.0',
+		changes: [{ at: '26.15.1', status: 'unaffected' }],
+	}], '26.15.1' ],
+	[ 'sorts changes and handles reintroduced vulnerabilities', [{
+		version: '26.0.0',
+		lessThanOrEqual: '26.16.0',
+		changes: [
+			{ at: '26.15.3', status: 'unaffected' },
+			{ at: '26.15.1', status: 'unaffected' },
+			{ at: '26.15.2', status: 'affected' },
+		],
+	}], '26.15.3' ],
+	[ 'rejects a bound covered by another affected range', [
+		{ version: '26.0.0', lessThan: '26.15.1' },
+		{ version: '26.15.1', lessThan: '26.17.0' },
+	], '26.15.0' ],
+	[ 'rejects both boundaries of an unknown sibling', [
+		{ version: '26.0.0', lessThan: '26.15.1' },
+		{ version: '26.15.1', lessThan: '26.15.3', status: 'unknown' },
+	], '26.15.0' ],
+	[ 'lets custom ranges block fixes without identifying new ones', [
+		{ version: '26.0.0', lessThan: '26.15.1' },
+		{ version: '26.15.1', lessThan: '26.15.3', versionType: 'custom' },
+	], '26.15.0' ],
+	[ 'skips ambiguous fixes when an affected range cannot be interpreted', [
+		{ version: '26.0.0', lessThan: '26.15.1' },
+		{ version: 'unspecified', lessThan: '26.*' },
+	], '26.15.0' ],
+	[ 'keeps fixes outside an ambiguous interval', [
+		{ version: '26.0.0', lessThan: '26.15.1' },
+		{ version: 'unspecified', lessThan: '12.0.0' },
+	], '26.15.1' ],
+	[ 'blocks possible overlaps with unreadable changes', [
+		{ version: '26.0.0', lessThan: '26.15.1' },
+		{ version: '26.0.0', lessThan: '26.*', status: 'unaffected', changes: [{ at: 'unspecified', status: 'affected' }] },
+	], '26.15.0' ],
+	[ 'checks exact versions and inclusive bounds', [
+		{ version: '26.0.0', lessThan: '26.15.1' },
+		{ version: '26.15.1', status: 'unknown' },
+		{ version: '26.15.2', lessThan: '26.15.3' },
+		{ version: '26.15.3', lessThanOrEqual: '26.15.3', status: 'unknown' },
+	], '26.15.0' ],
+]) {
+	test(name, async (t) => {
+		let affected = [{
+			vendor: 'nodejs',
+			product: 'node',
+			defaultStatus: 'unaffected',
+			versions: versions.map(entry => ({ status: 'affected', versionType: 'semver', ...entry })),
+		}];
+		let record = { cveMetadata: { state: 'PUBLISHED' }, containers: { cna: { affected } } };
+		let releases = [ '26.15.1', '26.15.3', '26.16.0' ].map(version => ({ version, security: false }));
+		t.mock.method(globalThis, 'fetch', async url => Response.json(url.includes('nodejs.org') ? releases
+			: { page: 1, page_size: 100, total_count: 1, results: { nvd: [ [ 'cve', record ] ] } }));
+
+		assert.equal((await findUpdates('^26.15.0')).range, `^${expected}`);
+	});
+}
 
 for (let data of [
 	{ results: {} },
