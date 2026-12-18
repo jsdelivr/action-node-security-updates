@@ -1,8 +1,8 @@
 # Node.js security updates
 
 A GitHub Action that opens a pull request raising `package.json`'s `engines.node`
-minimum when Node.js publishes a security release. All security releases qualify.
-Ordinary releases do not create PRs.
+minimum for Node.js security releases, including fixes identified by CVE records
+even when the release index omits the security flag.
 
 Keep Docker tags such as `node:24-bookworm-slim` floating. Merging the engine update
 can trigger your existing build/release pipeline, while later normal rebuilds
@@ -151,14 +151,18 @@ their changes are already on the default branch. A clean run creates no new PR.
 
 ## Detection
 
-The action reads the official
-[Node.js release index](https://nodejs.org/dist/index.json). For each supported
-major, it selects the newest published release marked `security: true` above the
-current minimum. All security releases qualify, regardless of severity. Ordinary
-releases do not produce a PR, and advisory data and release notes are not fetched.
+For each supported major, the action selects the newest release above the current
+minimum in the [Node.js release index](https://nodejs.org/dist/index.json) that
+either has `security: true` or is explicitly identified as a fix by a published
+Node.js CVE. Severity does not affect selection.
+
+The action reads [CVE records from CIRCL](https://cve.circl.lu/api/vulnerability/search/nodejs/node)
+and uses the exclusive upper bound (`lessThan`) of affected semver ranges where
+other versions default to unaffected. It skips wildcards and inclusive bounds
+because they do not identify a specific fixed release.
 PRs list the previous and updated Node.js versions.
 
-Every run refreshes the release index. Invalid index data and network errors fail
+Every run refreshes both sources. Invalid index data and network errors fail
 visibly rather than silently reporting that no update is needed.
 
 For official `node` base images in the root `Dockerfile`, the action waits until

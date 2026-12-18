@@ -108,15 +108,59 @@ test('accepts published security releases without advisory data', async () => {
 	assert.equal(result.range, '^22.23.5 || ^24.22.3');
 });
 
-test('loads only the official release index', async (t) => {
+test('combines published security releases with CVE fixes across CIRCL pages and sources', async (t) => {
+	let affected = { vendor: 'NodeJS', product: 'Node', defaultStatus: 'unaffected' };
+	let range = { version: '26.0.0', status: 'affected', versionType: 'semver' };
+	let record = (id, items, state = 'PUBLISHED') => [ id, { cveMetadata: { state }, containers: { cna: { affected: items } } }];
+	let fix = record('cve-2026-143945', [{ ...affected, versions: [{ ...range, lessThan: '26.15.1' }] }]);
+	let other = record('other', [{
+		...affected,
+		versions: [
+			{ ...range, version: '26.0', lessThan: '26.15.3' },
+			{ ...range, version: '26.15.2', lessThan: '26.15.2' },
+			{ ...range, lessThan: '26.*' },
+			{ ...range, lessThanOrEqual: '26.15.2' },
+			{ ...range, status: 'unaffected', lessThan: '26.15.4' },
+			{ ...range, versionType: 'custom', lessThan: '26.15.5' },
+			{ ...range, lessThan: '26.16.0-rc.1' },
+		],
+	}]);
+	let item = { ...affected, versions: [{ ...range, lessThan: '26.15.2' }] };
+	let unrelated = record('unrelated', [
+		{ ...item, product: 'other' },
+		{ ...item, vendor: 'other' },
+		{ ...item, defaultStatus: 'affected' },
+	]);
+	let rejected = record('rejected', [ item ], 'REJECTED');
+
 	t.mock.method(globalThis, 'fetch', async (url) => {
-		assert.equal(url, 'https://nodejs.org/dist/index.json');
-		return new Response(JSON.stringify(index));
+		if (url === 'https://nodejs.org/dist/index.json') {
+			return Response.json([ ...index, { version: 'v26.15.1', security: false }, { version: 'v26.15.2', security: false }]);
+		}
+
+		assert.match(url, /^https:\/\/cve\.circl\.lu\/api\/vulnerability\/search\/nodejs\/node\?page=[12]&per_page=100$/);
+		let page = Number(new URL(url).searchParams.get('page'));
+		let results = page === 1 ? { nvd: [ other, unrelated, rejected ] } : { nvd: [ fix ], cvelistv5: [ fix ] };
+		return Response.json({ page, page_size: 3, total_count: 5, results });
 	});
 
-	assert.deepEqual(await loadSources(), { index });
-	assert.equal((await findUpdates('^24.0.0')).range, '^24.3.1');
+	let sources = await loadSources();
+	assert.deepEqual(sources.fixes, new Set([ '26.15.1', '26.15.3' ]));
+	let result = await findUpdates('^22.24.0 || ^24.24.0 || ^26.15.0', sources);
+	assert.equal(result.range, '^22.24.0 || ^24.24.0 || ^26.15.1');
+	assert.equal((await findUpdates('^24.0.0', sources)).range, '^24.3.1');
 });
+
+for (let data of [
+	{ results: {} },
+	{ page: 1, page_size: 100, total_count: 0, results: {} },
+	{ page: 1, page_size: 100, total_count: 2, results: { nvd: [ [ 'other', {}] ] } },
+]) {
+	test(`rejects invalid CIRCL pagination: ${JSON.stringify(data)}`, async (t) => {
+		t.mock.method(globalThis, 'fetch', async () => Response.json(data));
+		await assert.rejects(loadSources(), /CIRCL/);
+	});
+}
 
 for (let index of [ null, {}, [] ]) {
 	test(`rejects an invalid release index: ${JSON.stringify(index)}`, async () => {
